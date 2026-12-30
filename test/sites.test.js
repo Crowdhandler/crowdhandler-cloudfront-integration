@@ -13,24 +13,36 @@ const PK_B = "b".repeat(64);
 const rejects = (config, pattern) =>
   assert.throws(() => compile(config), (e) => e instanceof SitesConfigError && pattern.test(e.message), `expected a config error matching ${pattern}`);
 
-// ---- the shipped file ---------------------------------------------------
+// ---- the root file and the template -----------------------------------------
+// sites.json at the repository root is the operator's to edit, so the only
+// thing asserted about it is that it compiles. The quick-launch template
+// (one "*" site carrying the two placeholders) is a fixture here.
 {
-  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "sites.json"), "utf8"));
-  const t = compile(shipped);
-  assert.strictEqual(t.apiDomain, "CROWDHANDLER_API_DOMAIN");
-  assert.strictEqual(t.unknownHost, "block");
-  assert.deepStrictEqual(t.wildcard.hosts, ["*"]);
-  assert.strictEqual(t.wildcard.publicKey, "CROWDHANDLER_PUBLIC_KEY");
+  compile(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "sites.json"), "utf8")));
+  ok("the root sites.json compiles");
+}
+const TEMPLATE = {
+  apiDomain: "CROWDHANDLER_API_DOMAIN",
+  unknownHost: "block",
+  defaults: { failTrust: true, whitelabel: true, safetyNetSlug: null, trustedClientIPHeader: null },
+  sites: [{ hosts: ["*"], publicKey: "CROWDHANDLER_PUBLIC_KEY" }],
+};
+{
+  const t = compile(TEMPLATE);
+  assert.strictEqual(t.apiDomain, "CROWDHANDLER_API_DOMAIN", "the placeholder is accepted as an apiDomain");
+  assert.strictEqual(t.wildcard.publicKey, "CROWDHANDLER_PUBLIC_KEY", "and as a publicKey");
   assert.deepStrictEqual(
     { failTrust: t.wildcard.failTrust, whitelabel: t.wildcard.whitelabel, safetyNetSlug: t.wildcard.safetyNetSlug, trustedClientIPHeader: t.wildcard.trustedClientIPHeader },
     { failTrust: true, whitelabel: true, safetyNetSlug: null, trustedClientIPHeader: null }
   );
-  // What generateLaunch.js does to it must still be a valid single-site config.
-  const garnished = JSON.parse(JSON.stringify(shipped).replace("CROWDHANDLER_PUBLIC_KEY", PK_A).replace("CROWDHANDLER_API_DOMAIN", "api.crowdhandler.com"));
+  // What generateLaunch.js does to the template must yield a valid single-site config.
+  const garnished = JSON.parse(JSON.stringify(TEMPLATE).replace("CROWDHANDLER_PUBLIC_KEY", PK_A).replace("CROWDHANDLER_API_DOMAIN", "api.crowdhandler.com"));
   const g = compile(garnished);
   assert.strictEqual(resolveIn(g, "anything.example.com").publicKey, PK_A);
   assert.strictEqual(g.apiDomain, "api.crowdhandler.com");
-  ok("shipped sites.json: one wildcard site with placeholders; placeholder replacement yields a valid single-site config");
+  // And a half-garnished one (a placeholder left behind) is still rejected downstream of the replace.
+  rejects(JSON.parse(JSON.stringify(TEMPLATE).replace("CROWDHANDLER_API_DOMAIN", "https://api.crowdhandler.com")), /apiDomain must be a bare host name/);
+  ok("quick-launch template: placeholders accepted; placeholder replacement yields a valid single-site config");
 }
 
 // ---- host normalisation ---------------------------------------------------

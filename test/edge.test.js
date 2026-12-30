@@ -525,14 +525,19 @@ test("single-site build: the wildcard catches any host", async ({ open }) => {
 
 // ---- runner ---------------------------------------------------------------
 (async () => {
-  // Exactly what generateLaunch.js produces for a customer: the repository's
-  // sites.json with the two placeholders replaced, i.e. one "*" site. The
-  // handlers carry no placeholders of their own, which the assertion pins.
+  // Exactly what generateLaunch.js produces for a customer: the quick-launch
+  // template (one "*" site) with the two placeholders replaced. The template
+  // is a fixture here, so editing the root sites.json never breaks the suite.
+  // The handlers carry no placeholders of their own, which the assertion pins.
   const handlerSource = fs.readFileSync(path.join(ROOT, "handlerViewerRequest.js"), "utf8");
   assert(!handlerSource.includes("CROWDHANDLER_"), "configuration placeholders belong in sites.json, not the handler");
-  const repoConfig = JSON.parse(fs.readFileSync(path.join(ROOT, "sites.json"), "utf8"));
-  const configure = JSON.parse(JSON.stringify(repoConfig).replace("CROWDHANDLER_PUBLIC_KEY", PK_TEST).replace("CROWDHANDLER_API_DOMAIN", "api.test.example"));
-  assert.deepStrictEqual(configure.sites[0].hosts, ["*"], "the repository sites.json must ship a single wildcard site");
+  const TEMPLATE = {
+    apiDomain: "CROWDHANDLER_API_DOMAIN",
+    unknownHost: "block",
+    defaults: { failTrust: true, whitelabel: true, safetyNetSlug: null, trustedClientIPHeader: null },
+    sites: [{ hosts: ["*"], publicKey: "CROWDHANDLER_PUBLIC_KEY" }],
+  };
+  const configure = JSON.parse(JSON.stringify(TEMPLATE).replace("CROWDHANDLER_PUBLIC_KEY", PK_TEST).replace("CROWDHANDLER_API_DOMAIN", "api.test.example"));
   const withOverrides = (overrides) => Object.assign({}, configure, { sites: [Object.assign({}, configure.sites[0], overrides)] });
   const failClosed = withOverrides({ failTrust: false });
   const customised = withOverrides({ safetyNetSlug: "safety", whitelabel: false, trustedClientIPHeader: "cf-connecting-ip" });

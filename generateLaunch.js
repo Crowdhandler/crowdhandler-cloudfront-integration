@@ -23,6 +23,10 @@ const { exec } = require("child_process");
 const cors = require("cors");
 const fs = require("fs");
 const path = require("path");
+// The same validation the functions apply at load: a garnished sites.json
+// that compile() rejects would make the viewer-request module throw on
+// every invocation, so it must never be packaged or uploaded.
+const { compile: compileSites } = require("./helpers/sites");
 
 // Initialize Express app
 const app = express();
@@ -246,7 +250,9 @@ app.get("/generateQuickLaunchURL", async (req, res) => {
     const garnishedConfig = config
       .replace("CROWDHANDLER_PUBLIC_KEY", publicKey)
       .replace("CROWDHANDLER_API_DOMAIN", apiDomain);
-    JSON.parse(garnishedConfig); // refuse to package anything that is not valid JSON
+    // Refuse to package anything the functions would refuse to load. This
+    // route runs serverless directly, so npm's prepackage check does not run.
+    compileSites(JSON.parse(garnishedConfig));
 
     // Write the modified configuration to a file.
     fs.writeFileSync("sites.json.garnished", garnishedConfig);
