@@ -76,9 +76,13 @@ function normaliseHost(host) {
   return h || null;
 }
 
+const isSetting = (name) => Object.prototype.hasOwnProperty.call(SETTINGS, name);
+
 function checkSettings(obj, path) {
   for (const [name, value] of Object.entries(obj)) {
-    if (!(name in SETTINGS)) {
+    // Own properties only: "hasOwnProperty" or "constructor" as a field name
+    // must be refused like any other typo, not resolved on Object.prototype.
+    if (!isSetting(name)) {
       fail(`${path}.${name}`, `is not a setting (known: ${Object.keys(SETTINGS).join(", ")})`);
     }
     const problem = SETTINGS[name](value);

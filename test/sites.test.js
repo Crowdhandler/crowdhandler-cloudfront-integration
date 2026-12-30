@@ -100,6 +100,8 @@ assert.strictEqual(compile(base({})).unknownHost, "block", "blocking unknown hos
 assert.strictEqual(compile(base({ unknownHost: "pass" })).unknownHost, "pass");
 rejects(base({ defaults: [] }), /defaults must be an object/);
 rejects(base({ defaults: { failtrust: true } }), /defaults\.failtrust is not a setting/);
+rejects(base({ defaults: { hasOwnProperty: "missing" } }), /defaults\.hasOwnProperty is not a setting/);
+rejects(base({ sites: [{ hosts: ["a.example.com"], publicKey: PK_A, constructor: true }] }), /sites\[0\]\.constructor is not a setting/);
 rejects(base({ defaults: { failTrust: "auto" } }), /defaults\.failTrust must be true or false/);
 rejects(base({ sites: [{ hosts: [], publicKey: PK_A }] }), /sites\[0\]\.hosts must be a non-empty array/);
 rejects(base({ sites: [{ hosts: ["a.example.com"], publicKey: "short" }] }), /sites\[0\]\.publicKey must be the 64-character/);
