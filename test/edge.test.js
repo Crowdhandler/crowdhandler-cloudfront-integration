@@ -571,16 +571,17 @@ test("post-bundle substitution (hosted quick launch, update script): the built b
     ],
   });
   const multiPass = Object.assign({}, multi, { unknownHost: "pass" });
-  // The hosted quick-launch path: bundle the repository's own sites.json
-  // (placeholders and all), then substitute inside the built file.
-  const repoSitesJson = JSON.parse(fs.readFileSync(path.join(ROOT, "sites.json"), "utf8"));
+  // The hosted quick-launch path: bundle the quick-launch template
+  // (placeholders and all), then substitute inside the built file. The
+  // template fixture, not the editable root sites.json, so a customer's own
+  // configuration never trips the exactly-once assertion.
   const fns = {
     open: await build("open", configure),
     closed: await build("closed", failClosed),
     custom: await build("custom", customised),
     multi: await build("multi", multi),
     multiPass: await build("multiPass", multiPass),
-    postGarnished: await build("postGarnished", repoSitesJson, { publicKey: PK_TEST, apiDomain: "api.test.example" }),
+    postGarnished: await build("postGarnished", TEMPLATE, { publicKey: PK_TEST, apiDomain: "api.test.example" }),
   };
 
   // Keep the handlers' own logging out of the test output.
