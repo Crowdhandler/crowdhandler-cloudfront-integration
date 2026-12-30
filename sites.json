@@ -1,0 +1,16 @@
+{
+  "apiDomain": "CROWDHANDLER_API_DOMAIN",
+  "unknownHost": "block",
+  "defaults": {
+    "failTrust": true,
+    "whitelabel": true,
+    "safetyNetSlug": null,
+    "trustedClientIPHeader": null
+  },
+  "sites": [
+    {
+      "hosts": ["*"],
+      "publicKey": "CROWDHANDLER_PUBLIC_KEY"
+    }
+  ]
+}

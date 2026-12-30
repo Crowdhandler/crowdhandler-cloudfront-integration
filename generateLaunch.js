@@ -23,6 +23,10 @@ const { exec } = require("child_process");
 const cors = require("cors");
 const fs = require("fs");
 const path = require("path");
+// The same validation the functions apply at load: a garnished sites.json
+// that compile() rejects would make the viewer-request module throw on
+// every invocation, so it must never be packaged or uploaded.
+const { compile: compileSites } = require("./helpers/sites");
 
 // Initialize Express app
 const app = express();
@@ -150,27 +154,29 @@ async function uploadFiles(files, directory) {
 }
 
 /**
- * Retrieves the latest version of the function code from the GitHub repository.
+ * Retrieves the latest sites.json (the per-site configuration the handlers are
+ * built with) from the GitHub repository, as text so the placeholders can be
+ * replaced verbatim.
  *
- * @returns {Promise<string>} - Resolves with the function code as a string.
+ * @returns {Promise<string>} - Resolves with the file contents as a string.
  */
-async function getFunctionCode() {
-  const rawCodeURL =
-    "https://raw.githubusercontent.com/Crowdhandler/crowdhandler-cloudfront-integration/refs/heads/master/handlerViewerRequest.js";
-  const response = await axios.get(rawCodeURL);
+async function getSitesConfig() {
+  const rawURL =
+    "https://raw.githubusercontent.com/Crowdhandler/crowdhandler-cloudfront-integration/refs/heads/master/sites.json";
+  const response = await axios.get(rawURL, { responseType: "text", transformResponse: [(d) => d] });
   return response.data;
 }
 
 /**
- * Packages the garnished code using the serverless framework.
+ * Packages the garnished configuration using the serverless framework.
  * This function temporarily renames files to ensure correct packaging.
  * 
  * @returns {Promise<string>} - Resolves with the stdout output of the packaging command.
  */
 async function serverlessPackage() {
-  const orig = "handlerViewerRequest.js";
-  const base = "handlerViewerRequest.js.base";
-  const garnished = "handlerViewerRequest.js.garnished";
+  const orig = "sites.json";
+  const base = "sites.json.base";
+  const garnished = "sites.json.garnished";
 
   // Rename originals → base, garnished → orig
   fs.renameSync(orig, base);
@@ -203,7 +209,7 @@ async function serverlessPackage() {
  *
  * This endpoint:
  *  - Pulls down the latest function code from GitHub.
- *  - Replaces placeholders (CROWDHANDLER_PUBLIC_KEY, CROWDHANDLER_API_DOMAIN) using query parameters.
+ *  - Replaces placeholders (CROWDHANDLER_PUBLIC_KEY, CROWDHANDLER_API_DOMAIN) in sites.json using query parameters.
  *  - Writes the garnished code to a file.
  *  - Packages the code using the serverless framework.
  *  - Uploads the generated zip files to S3 under a key-scoped directory.
@@ -236,18 +242,22 @@ app.get("/generateQuickLaunchURL", async (req, res) => {
       return res.status(400).send("Invalid Public Key");
     }
 
-    // Pull down the latest version of the function code from GitHub.
-    let code = await getFunctionCode();
+    // Pull down the latest sites.json from GitHub.
+    let config = await getSitesConfig();
 
-    // Replace placeholders with actual values.
-    const garnishedCode = code
+    // Replace placeholders with actual values. The repository file carries one
+    // "*" site, so the result is a single-tenant configuration for this key.
+    const garnishedConfig = config
       .replace("CROWDHANDLER_PUBLIC_KEY", publicKey)
       .replace("CROWDHANDLER_API_DOMAIN", apiDomain);
+    // Refuse to package anything the functions would refuse to load. This
+    // route runs serverless directly, so npm's prepackage check does not run.
+    compileSites(JSON.parse(garnishedConfig));
 
-    // Write the modified code to a file.
-    fs.writeFileSync("handlerViewerRequest.js.garnished", garnishedCode);
+    // Write the modified configuration to a file.
+    fs.writeFileSync("sites.json.garnished", garnishedConfig);
 
-    // Package the garnished code using serverless.
+    // Package the garnished configuration using serverless.
     await serverlessPackage();
 
     // Upload the zip files to S3 under the path: dist/<publicKey>/*.zip
@@ -313,8 +323,10 @@ Documentation for Advanced Configurables:
    
 5. Changing Placeholders:
    - The placeholders "CROWDHANDLER_PUBLIC_KEY" and "CROWDHANDLER_API_DOMAIN" in the
-     fetched code are replaced with values provided via query parameters. Update the
-     replacement logic if additional placeholders are introduced.
+     fetched sites.json are replaced with values provided via query parameters. The
+     handlers themselves carry no placeholders: all per-site settings come from
+     sites.json (see helpers/sites.js), which webpack inlines into the bundles.
+     Update the replacement logic if additional placeholders are introduced.
 
 This code is structured for public consumption with clear separation of concerns,
 extensive inline documentation, and easy-to-modify advanced settings.

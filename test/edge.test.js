@@ -14,18 +14,19 @@ const webpack = require("webpack");
 const ROOT = path.join(__dirname, "..");
 const HANDLERS = ["handlerViewerRequest", "handlerViewerResponse", "handlerOriginResponse", "handlerOriginOverride"];
 
-// Bundle the handlers, optionally rewriting the viewer-request source first
-// (the same way a customer edits the configuration constants).
-function build(name, rewrite) {
+// Bundle the handlers with a given sites.json (the per-site configuration
+// webpack inlines, exactly as a customer's build does). The handler sources
+// are used verbatim: nothing is rewritten in them any more.
+// postGarnish: after bundling, replace the FIRST occurrence of each
+// placeholder in the built viewer-request file, exactly as the hosted
+// quick-launch service and the update script do to viewerRequest.zip.
+function build(name, sitesConfig, postGarnish) {
   const src = fs.mkdtempSync(path.join(os.tmpdir(), `ch-edge-${name}-`));
   fs.mkdirSync(path.join(src, "helpers"));
   for (const file of [...HANDLERS.map((h) => `${h}.js`), ...fs.readdirSync(path.join(ROOT, "helpers")).map((f) => `helpers/${f}`)]) {
-    let code = fs.readFileSync(path.join(ROOT, file), "utf8");
-    if (rewrite && file === "handlerViewerRequest.js") {
-      code = rewrite(code);
-    }
-    fs.writeFileSync(path.join(src, file), code);
+    fs.writeFileSync(path.join(src, file), fs.readFileSync(path.join(ROOT, file), "utf8"));
   }
+  fs.writeFileSync(path.join(src, "sites.json"), JSON.stringify(sitesConfig, null, 2));
   const entry = {};
   HANDLERS.forEach((h) => (entry[h] = path.join(src, `${h}.js`)));
   return new Promise((resolve, reject) => {
@@ -45,6 +46,15 @@ function build(name, rewrite) {
         if (err || stats.hasErrors()) {
           return reject(err || new Error(stats.toString("errors-only")));
         }
+        const built = path.join(src, "out", "handlerViewerRequest.js");
+        if (postGarnish) {
+          const code = fs.readFileSync(built, "utf8");
+          // The production substitution is first-occurrence: the bundle must carry each placeholder once.
+          for (const ph of ["CROWDHANDLER_PUBLIC_KEY", "CROWDHANDLER_API_DOMAIN"]) {
+            assert.strictEqual(code.split(ph).length - 1, 1, `${ph} must occur exactly once in the built bundle (found ${code.split(ph).length - 1}); a first-occurrence replace would otherwise hit the wrong one`);
+          }
+          fs.writeFileSync(built, code.replace("CROWDHANDLER_PUBLIC_KEY", postGarnish.publicKey).replace("CROWDHANDLER_API_DOMAIN", postGarnish.apiDomain));
+        }
         const out = {};
         HANDLERS.forEach((h) => Object.assign(out, require(path.join(src, "out", `${h}.js`))));
         resolve(out);
@@ -53,10 +63,6 @@ function build(name, rewrite) {
   });
 }
 
-function replaceOnce(code, from, to) {
-  assert(code.includes(from), `config line not found: ${from}`);
-  return code.replace(from, to);
-}
 
 // ---- https stub -----------------------------------------------------------
 // respond(call) returns { status, body, cutOff? } | { hang: true } | { error: true }
@@ -141,6 +147,8 @@ const NOT_SAMPLED = 0.1;
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+const PK_TEST = "a".repeat(64);
+const PK_OTHER = "b".repeat(64);
 
 // ---- viewer-request -------------------------------------------------------
 test("promoted: passes to origin with token and response id, forged headers dropped", async ({ open }) => {
@@ -206,7 +214,7 @@ test("API 5xx: fail open with failTrust on, safety net with it off", async ({ op
   const res = await closed.viewerRequest(viewerRequestEvent({ querystring: "ch-code=VIP", cookie: "crowdhandler=tok0abc123" }));
   assert.strictEqual(res.status, "302");
   assert(location(res).startsWith("https://shop.example.com/ch/?url="), location(res));
-  assert(location(res).includes("ch-code=VIP&ch-id=tok0abc123&ch-public-key=pk_test"));
+  assert(location(res).includes(`ch-code=VIP&ch-id=tok0abc123&ch-public-key=${PK_TEST}`));
 });
 
 test("API 429 and status 6: follow failTrust", async ({ open, closed }) => {
@@ -484,25 +492,97 @@ test("override: hung template host is cut off within the time budget", async ({ 
   assert(res.body.includes('http-equiv="refresh"'));
 });
 
+// ---- sites.json: several sites in one build ---------------------------------
+test("multi-site: each host checks in with its own public key", async ({ multi }) => {
+  respond = api({ status: 1, promoted: 1, token: "tok0abc123", responseID: "resp1" });
+  const a = await multi.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123" }));
+  assert.strictEqual(calls[0].options.headers["x-api-key"], PK_TEST);
+  assert.strictEqual(a.headers["x-ch-public-key"][0].value, PK_TEST);
+  calls = [];
+  const b = await multi.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("other.example.org:443") } }));
+  assert.strictEqual(calls[0].options.headers["x-api-key"], PK_OTHER, "case and port in Host do not matter");
+  assert.strictEqual(b.headers["x-ch-public-key"][0].value, PK_OTHER);
+  assert.strictEqual(b.headers["x-ch-api-endpoint"][0].value, "api.test.example", "apiDomain is shared");
+});
+test("multi-site: a site's own failTrust and safetyNetSlug apply, not another's", async ({ multi }) => {
+  respond = () => ({ status: 503, body: "" });
+  const a = await multi.viewerRequest(viewerRequestEvent({}));
+  assert.strictEqual(a.status, undefined, "shop.example.com fails open (defaults)");
+  const b = await multi.viewerRequest(viewerRequestEvent({ headers: { host: h("www.example.org".replace("www", "other")) } }));
+  assert.strictEqual(b.status, "302", "other.example.org fails closed");
+  assert(location(b).startsWith("https://other.example.org/ch/other-safety?url="), location(b));
+  assert(location(b).includes(`ch-public-key=${PK_OTHER}`));
+});
+test("multi-site: a host with no site and no wildcard is blocked by default (the bare cloudfront.net name cannot skip the queue), no API call", async ({ multi }) => {
+  respond = () => assert.fail("no API call expected");
+  const res = await multi.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("d111111abcdef8.cloudfront.net"), "x-ch-public-key": h("forged") } }));
+  assert.strictEqual(res.status, "403");
+  assert.strictEqual(res.headers["cache-control"][0].value, "no-store");
+  assert(res.body.includes("d111111abcdef8.cloudfront.net"));
+  assertLowercaseKeys(res.headers);
+});
+test("multi-site with unknownHost pass: an unlisted host goes to the origin untouched, forged control headers still stripped, no API call", async ({ multiPass }) => {
+  respond = () => assert.fail("no API call expected");
+  const res = await multiPass.viewerRequest(viewerRequestEvent({ querystring: "a=1&ch-id=tok0abc123", cookie: "crowdhandler=tok0abc123", headers: { host: h("unknown.example.net"), "x-ch-public-key": h("forged") } }));
+  assert.strictEqual(res.status, undefined);
+  assert.strictEqual(res.querystring, "a=1&ch-id=tok0abc123", "nothing rewritten");
+  assert.deepStrictEqual(Object.keys(res.headers).filter((k) => k.startsWith("x-ch-")), []);
+});
+test("single-site build: the wildcard catches any host", async ({ open }) => {
+  respond = api({ status: 1, promoted: 1, token: "tok0abc123", responseID: "resp1" });
+  const res = await open.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("whatever.example.io") } }));
+  assert.strictEqual(res.headers["x-ch-public-key"][0].value, PK_TEST);
+  assert.strictEqual(calls[0].options.headers["x-api-key"], PK_TEST);
+});
+
+test("post-bundle substitution (hosted quick launch, update script): the built bundle garnishes to a working single-site config", async ({ postGarnished }) => {
+  respond = api({ status: 1, promoted: 1, token: "tok0abc123", responseID: "resp1" });
+  const res = await postGarnished.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("any.example.net") } }));
+  assert.strictEqual(res.headers["x-ch-public-key"][0].value, PK_TEST, "the inlined config, not the validator's constant, received the key");
+  assert.strictEqual(res.headers["x-ch-api-endpoint"][0].value, "api.test.example");
+  assert.strictEqual(calls[0].options.headers["x-api-key"], PK_TEST);
+  assert.strictEqual(calls[0].options.hostname, "api.test.example");
+});
+
 // ---- runner ---------------------------------------------------------------
 (async () => {
-  // Exactly what generateLaunch.js does to build a customer bundle: replace the
-  // FIRST occurrence of each placeholder. Both must therefore be the config
-  // constants, which the assertions below pin.
-  const configure = (code) => {
-    const garnished = code.replace("CROWDHANDLER_PUBLIC_KEY", "pk_test").replace("CROWDHANDLER_API_DOMAIN", "api.test.example");
-    assert(garnished.includes('const publicKey = "pk_test";'), "first CROWDHANDLER_PUBLIC_KEY must be the publicKey constant");
-    assert(garnished.includes('const APIDomain = "api.test.example";'), "first CROWDHANDLER_API_DOMAIN must be the APIDomain constant");
-    return garnished;
+  // Exactly what generateLaunch.js produces for a customer: the quick-launch
+  // template (one "*" site) with the two placeholders replaced. The template
+  // is a fixture here, so editing the root sites.json never breaks the suite.
+  // The handlers carry no placeholders of their own, which the assertion pins.
+  const handlerSource = fs.readFileSync(path.join(ROOT, "handlerViewerRequest.js"), "utf8");
+  assert(!handlerSource.includes("CROWDHANDLER_"), "configuration placeholders belong in sites.json, not the handler");
+  const TEMPLATE = {
+    apiDomain: "CROWDHANDLER_API_DOMAIN",
+    unknownHost: "block",
+    defaults: { failTrust: true, whitelabel: true, safetyNetSlug: null, trustedClientIPHeader: null },
+    sites: [{ hosts: ["*"], publicKey: "CROWDHANDLER_PUBLIC_KEY" }],
   };
-  const failClosed = (code) => replaceOnce(configure(code), "const failTrust = true;", "const failTrust = false;");
-  const customised = (code) =>
-    replaceOnce(
-      replaceOnce(replaceOnce(configure(code), "let safetyNetSlug;", 'let safetyNetSlug = "safety";'), "const whitelabel = true;", "const whitelabel = false;"),
-      "let trustedClientIPHeader;",
-      'let trustedClientIPHeader = "cf-connecting-ip";'
-    );
-  const fns = { open: await build("open", configure), closed: await build("closed", failClosed), custom: await build("custom", customised) };
+  const configure = JSON.parse(JSON.stringify(TEMPLATE).replace("CROWDHANDLER_PUBLIC_KEY", PK_TEST).replace("CROWDHANDLER_API_DOMAIN", "api.test.example"));
+  const withOverrides = (overrides) => Object.assign({}, configure, { sites: [Object.assign({}, configure.sites[0], overrides)] });
+  const failClosed = withOverrides({ failTrust: false });
+  const customised = withOverrides({ safetyNetSlug: "safety", whitelabel: false, trustedClientIPHeader: "cf-connecting-ip" });
+  // Several sites, no wildcard: the multi-tenant shape.
+  const multi = Object.assign({}, configure, {
+    defaults: { failTrust: true },
+    sites: [
+      { hosts: ["shop.example.com", "www.example.com"], publicKey: PK_TEST },
+      { hosts: ["Other.Example.ORG"], publicKey: PK_OTHER, failTrust: false, safetyNetSlug: "other-safety" },
+    ],
+  });
+  const multiPass = Object.assign({}, multi, { unknownHost: "pass" });
+  // The hosted quick-launch path: bundle the quick-launch template
+  // (placeholders and all), then substitute inside the built file. The
+  // template fixture, not the editable root sites.json, so a customer's own
+  // configuration never trips the exactly-once assertion.
+  const fns = {
+    open: await build("open", configure),
+    closed: await build("closed", failClosed),
+    custom: await build("custom", customised),
+    multi: await build("multi", multi),
+    multiPass: await build("multiPass", multiPass),
+    postGarnished: await build("postGarnished", TEMPLATE, { publicKey: PK_TEST, apiDomain: "api.test.example" }),
+  };
 
   // Keep the handlers' own logging out of the test output.
   const quiet = ["log", "error"].map((m) => [m, console[m]]);
