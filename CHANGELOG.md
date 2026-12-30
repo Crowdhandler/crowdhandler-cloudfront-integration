@@ -38,4 +38,6 @@ The viewer-request function no longer carries its settings as constants. They li
 
 Keep `"hosts": ["*"]` on the single site unless you want the function to refuse hosts you have not listed (see `unknownHost`). Leave the `defaults` block in place even if every value is the built-in default; an empty object is also fine. Any other field name is refused as a typo.
 
+**Post-bundle substitution still works.** The hosted quick-launch service and the update bundle's configure script replace the two placeholders inside the already-built `viewerRequest.zip` (first occurrence of each). The built bundle carries each placeholder exactly once, in the inlined `sites.json`, and `npm test` pins that count and exercises the substituted bundle, so those flows need no change for this release.
+
 **Not changed.** The viewer-response, origin-response and origin-override functions take their values from the headers the viewer-request function sets per request, so they were already per-site. The CloudFormation template and the bundle layout on S3 are unchanged.

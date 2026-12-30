@@ -17,7 +17,10 @@ const HANDLERS = ["handlerViewerRequest", "handlerViewerResponse", "handlerOrigi
 // Bundle the handlers with a given sites.json (the per-site configuration
 // webpack inlines, exactly as a customer's build does). The handler sources
 // are used verbatim: nothing is rewritten in them any more.
-function build(name, sitesConfig) {
+// postGarnish: after bundling, replace the FIRST occurrence of each
+// placeholder in the built viewer-request file, exactly as the hosted
+// quick-launch service and the update script do to viewerRequest.zip.
+function build(name, sitesConfig, postGarnish) {
   const src = fs.mkdtempSync(path.join(os.tmpdir(), `ch-edge-${name}-`));
   fs.mkdirSync(path.join(src, "helpers"));
   for (const file of [...HANDLERS.map((h) => `${h}.js`), ...fs.readdirSync(path.join(ROOT, "helpers")).map((f) => `helpers/${f}`)]) {
@@ -42,6 +45,15 @@ function build(name, sitesConfig) {
       (err, stats) => {
         if (err || stats.hasErrors()) {
           return reject(err || new Error(stats.toString("errors-only")));
+        }
+        const built = path.join(src, "out", "handlerViewerRequest.js");
+        if (postGarnish) {
+          const code = fs.readFileSync(built, "utf8");
+          // The production substitution is first-occurrence: the bundle must carry each placeholder once.
+          for (const ph of ["CROWDHANDLER_PUBLIC_KEY", "CROWDHANDLER_API_DOMAIN"]) {
+            assert.strictEqual(code.split(ph).length - 1, 1, `${ph} must occur exactly once in the built bundle (found ${code.split(ph).length - 1}); a first-occurrence replace would otherwise hit the wrong one`);
+          }
+          fs.writeFileSync(built, code.replace("CROWDHANDLER_PUBLIC_KEY", postGarnish.publicKey).replace("CROWDHANDLER_API_DOMAIN", postGarnish.apiDomain));
         }
         const out = {};
         HANDLERS.forEach((h) => Object.assign(out, require(path.join(src, "out", `${h}.js`))));
@@ -523,6 +535,15 @@ test("single-site build: the wildcard catches any host", async ({ open }) => {
   assert.strictEqual(calls[0].options.headers["x-api-key"], PK_TEST);
 });
 
+test("post-bundle substitution (hosted quick launch, update script): the built bundle garnishes to a working single-site config", async ({ postGarnished }) => {
+  respond = api({ status: 1, promoted: 1, token: "tok0abc123", responseID: "resp1" });
+  const res = await postGarnished.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("any.example.net") } }));
+  assert.strictEqual(res.headers["x-ch-public-key"][0].value, PK_TEST, "the inlined config, not the validator's constant, received the key");
+  assert.strictEqual(res.headers["x-ch-api-endpoint"][0].value, "api.test.example");
+  assert.strictEqual(calls[0].options.headers["x-api-key"], PK_TEST);
+  assert.strictEqual(calls[0].options.hostname, "api.test.example");
+});
+
 // ---- runner ---------------------------------------------------------------
 (async () => {
   // Exactly what generateLaunch.js produces for a customer: the quick-launch
@@ -550,7 +571,17 @@ test("single-site build: the wildcard catches any host", async ({ open }) => {
     ],
   });
   const multiPass = Object.assign({}, multi, { unknownHost: "pass" });
-  const fns = { open: await build("open", configure), closed: await build("closed", failClosed), custom: await build("custom", customised), multi: await build("multi", multi), multiPass: await build("multiPass", multiPass) };
+  // The hosted quick-launch path: bundle the repository's own sites.json
+  // (placeholders and all), then substitute inside the built file.
+  const repoSitesJson = JSON.parse(fs.readFileSync(path.join(ROOT, "sites.json"), "utf8"));
+  const fns = {
+    open: await build("open", configure),
+    closed: await build("closed", failClosed),
+    custom: await build("custom", customised),
+    multi: await build("multi", multi),
+    multiPass: await build("multiPass", multiPass),
+    postGarnished: await build("postGarnished", repoSitesJson, { publicKey: PK_TEST, apiDomain: "api.test.example" }),
+  };
 
   // Keep the handlers' own logging out of the test output.
   const quiet = ["log", "error"].map((m) => [m, console[m]]);

@@ -41,9 +41,15 @@ const HEADER_RE = /^[a-z0-9-]+$/;
 const WILDCARD = "*";
 const UNKNOWN_HOST_POLICIES = ["block", "pass"];
 const DEFAULT_UNKNOWN_HOST = "block";
-// The repository ships these placeholders; generateLaunch.js (and the quick
-// launch flow) replace them with the customer's values before packaging.
-const PLACEHOLDERS = { publicKey: "CROWDHANDLER_PUBLIC_KEY", apiDomain: "CROWDHANDLER_API_DOMAIN" };
+// The repository's sites.json ships these two placeholders. They are replaced
+// with the customer's values either before packaging (generateLaunch.js) or
+// AFTER it, inside the built viewerRequest bundle, by the hosted quick-launch
+// service and the update script, both of which replace the FIRST occurrence
+// of each placeholder in the bundled file. The bundle must therefore contain
+// each placeholder text exactly once: in the inlined sites.json. So the
+// strings are assembled here rather than written out, and test/edge.test.js
+// pins the count in a built bundle.
+const PLACEHOLDERS = { publicKey: ["CROWDHANDLER", "PUBLIC", "KEY"].join("_"), apiDomain: ["CROWDHANDLER", "API", "DOMAIN"].join("_") };
 
 // Every setting a site may carry, with how it is checked. Anything else in a
 // site or in defaults is a typo and is refused.
