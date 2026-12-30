@@ -1,0 +1,154 @@
+"use strict";
+
+// Per-site configuration, read from sites.json at build time (webpack inlines
+// the file into each bundle) and looked up per request by the Host header.
+//
+// One set of edge functions can therefore serve any number of distributions:
+// each host maps to a CrowdHandler public key and its own settings, with
+// account-wide defaults filled in for anything a site does not override.
+// CloudFront only forwards a request whose Host matches one of the
+// distribution's aliases, so the Host is a safe routing key here.
+//
+//   {
+//     "apiDomain": "api.crowdhandler.com",
+//     "defaults": { "failTrust": true, "whitelabel": true, "safetyNetSlug": null, "trustedClientIPHeader": null },
+//     "sites": [
+//       { "hosts": ["tickets.example.com", "www.example.com"], "publicKey": "<64 hex>" },
+//       { "hosts": ["shop.example.org"], "publicKey": "<64 hex>", "failTrust": false, "safetyNetSlug": "busy" }
+//     ]
+//   }
+//
+// A host may appear in one site only. A site whose hosts include "*" is the
+// fallback for any host not listed elsewhere; without one, a request for an
+// unknown host is passed to the origin untouched (and logged), so a typo in
+// the file never puts the waiting room in front of the wrong site.
+//
+// The whole file is validated when the module loads. A malformed file fails
+// the build's tests and, if it somehow shipped, fails every invocation loudly
+// rather than silently running the queue with the wrong settings.
+
+const PUBLIC_KEY_RE = /^[0-9a-f]{64}$/;
+const HOST_LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
+const HOST_RE = new RegExp(`^${HOST_LABEL}(?:\\.${HOST_LABEL})*$`);
+const SLUG_RE = /^[A-Za-z0-9_-]+$/;
+const HEADER_RE = /^[a-z0-9-]+$/;
+const WILDCARD = "*";
+// The repository ships these placeholders; generateLaunch.js (and the quick
+// launch flow) replace them with the customer's values before packaging.
+const PLACEHOLDERS = { publicKey: "CROWDHANDLER_PUBLIC_KEY", apiDomain: "CROWDHANDLER_API_DOMAIN" };
+
+// Every setting a site may carry, with how it is checked. Anything else in a
+// site or in defaults is a typo and is refused.
+const SETTINGS = {
+  // false sends visitors who could not check in to the safety net; true lets them through.
+  failTrust: (v) => (v === true || v === false ? null : "must be true or false"),
+  // true serves the waiting room on the site's own domain under /ch.
+  whitelabel: (v) => (v === true || v === false ? null : "must be true or false"),
+  // The waiting room to use when CrowdHandler cannot answer; null for the generic one.
+  safetyNetSlug: (v) => (v === null || (typeof v === "string" && SLUG_RE.test(v)) ? null : "must be null or letters, digits, _ and -"),
+  // Lowercase name of the header carrying the visitor's IP when another proxy sits in front.
+  trustedClientIPHeader: (v) => (v === null || (typeof v === "string" && HEADER_RE.test(v)) ? null : "must be null or a lowercase header name"),
+};
+const BUILTIN_DEFAULTS = { failTrust: true, whitelabel: true, safetyNetSlug: null, trustedClientIPHeader: null };
+
+class SitesConfigError extends Error {}
+
+function fail(path, message) {
+  throw new SitesConfigError(`sites.json: ${path} ${message}`);
+}
+
+/** The Host header as a lookup key: lowercase, without port or trailing dot. */
+function normaliseHost(host) {
+  if (typeof host !== "string") return null;
+  let h = host.trim().toLowerCase();
+  // Only a trailing :port comes off. Anything else with a colon in it (a
+  // URL, an unbracketed IPv6 literal) is left alone and fails the host check.
+  h = h.replace(/:\d+$/, "");
+  if (h.endsWith(".")) h = h.slice(0, -1);
+  return h || null;
+}
+
+function checkSettings(obj, path) {
+  for (const [name, value] of Object.entries(obj)) {
+    if (!(name in SETTINGS)) {
+      fail(`${path}.${name}`, `is not a setting (known: ${Object.keys(SETTINGS).join(", ")})`);
+    }
+    const problem = SETTINGS[name](value);
+    if (problem) fail(`${path}.${name}`, problem);
+  }
+}
+
+/**
+ * Validate a parsed sites.json and return the lookup table:
+ * { apiDomain, byHost: Map<host, site>, wildcard: site|null, sites: [site] }.
+ * Each site is { hosts, publicKey, failTrust, whitelabel, safetyNetSlug, trustedClientIPHeader }.
+ */
+function compile(config) {
+  if (!config || typeof config !== "object" || Array.isArray(config)) fail("", "must be a JSON object");
+  for (const key of Object.keys(config)) {
+    if (!["apiDomain", "defaults", "sites"].includes(key)) fail(key, "is not a top-level field (known: apiDomain, defaults, sites)");
+  }
+  const apiDomain = config.apiDomain;
+  if (typeof apiDomain !== "string" || !(apiDomain === PLACEHOLDERS.apiDomain || HOST_RE.test(apiDomain))) {
+    fail("apiDomain", "must be a bare host name such as api.crowdhandler.com");
+  }
+  const defaults = config.defaults === undefined ? {} : config.defaults;
+  if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) fail("defaults", "must be an object");
+  checkSettings(defaults, "defaults");
+  const base = Object.assign({}, BUILTIN_DEFAULTS, defaults);
+
+  if (!Array.isArray(config.sites) || config.sites.length === 0) fail("sites", "must be a non-empty array");
+  const byHost = new Map();
+  let wildcard = null;
+  const sites = config.sites.map((entry, i) => {
+    const path = `sites[${i}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(path, "must be an object");
+    const { hosts, publicKey } = entry;
+    const overrides = Object.assign({}, entry);
+    delete overrides.hosts;
+    delete overrides.publicKey;
+    if (!Array.isArray(hosts) || hosts.length === 0) fail(`${path}.hosts`, "must be a non-empty array of host names");
+    if (typeof publicKey !== "string" || !(publicKey === PLACEHOLDERS.publicKey || PUBLIC_KEY_RE.test(publicKey))) {
+      fail(`${path}.publicKey`, "must be the 64-character CrowdHandler public key");
+    }
+    checkSettings(overrides, path);
+    const site = Object.assign({}, base, overrides, { hosts: [], publicKey });
+    hosts.forEach((raw, j) => {
+      if (typeof raw !== "string") fail(`${path}.hosts[${j}]`, "must be a string");
+      const host = raw === WILDCARD ? WILDCARD : normaliseHost(raw);
+      if (host === null || (host !== WILDCARD && !HOST_RE.test(host))) fail(`${path}.hosts[${j}]`, `"${raw}" is not a valid host name`);
+      if (host === WILDCARD) {
+        if (wildcard) fail(`${path}.hosts[${j}]`, 'only one site may list "*"');
+        wildcard = site;
+      } else {
+        if (byHost.has(host)) fail(`${path}.hosts[${j}]`, `"${host}" is already listed in another site`);
+        byHost.set(host, site);
+      }
+      site.hosts.push(host);
+    });
+    return site;
+  });
+  return { apiDomain, byHost, wildcard, sites };
+}
+
+/** The site for a request's Host header, or null when none is configured for it. */
+function resolve(table, host) {
+  const key = normaliseHost(host);
+  if (key === null) return table.wildcard;
+  return table.byHost.get(key) || table.wildcard;
+}
+
+// The table every handler uses. Inlined by webpack from sites.json; a bad
+// file throws here, at module load.
+const table = compile(require("../sites.json"));
+
+module.exports = {
+  apiDomain: table.apiDomain,
+  resolve: (host) => resolve(table, host),
+  // For tests and tooling.
+  compile,
+  resolveIn: resolve,
+  normaliseHost,
+  SitesConfigError,
+  PLACEHOLDERS,
+};

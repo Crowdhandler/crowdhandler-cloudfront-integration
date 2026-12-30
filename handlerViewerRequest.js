@@ -3,25 +3,30 @@
 const helpers = require("./helpers/misc");
 const http_helpers = require("./helpers/http");
 const perf = require("./helpers/perf");
+const sites = require("./helpers/sites");
 
 require("source-map-support").install();
 
 module.exports.viewerRequest = async (event) => {
   let request = event.Records[0].cf.request;
-  // Environment Setup
-  const APIDomain = "CROWDHANDLER_API_DOMAIN";
-  // If  failtrust is false, users that fail to check-in with CrowdHandler will be sent to waiting room.
-  // If true, users that fail to check-in with CrowdHandler will be trusted.
-  const failTrust = true;
-  const publicKey = "CROWDHANDLER_PUBLIC_KEY";
-  // Set slug of fallback waiting room for users that fail to check-in with CrowdHandler.
-  let safetyNetSlug;
-  // Set whitelabel to true to redirect users to a waiting room on your site domain. See setup guide for more info.
-  const whitelabel = true;
-  // If CloudFront sits behind another proxy, set this to the lowercase name of the header that carries
-  // the visitor's IP address (e.g. "cf-connecting-ip" for Cloudflare, "incap-client-ip" for Imperva).
-  // Only set it if visitors cannot reach the distribution directly, as the header is otherwise spoofable.
-  let trustedClientIPHeader;
+  // Configuration lives in sites.json (see helpers/sites.js): the CrowdHandler
+  // API domain is shared, everything else is resolved per request from the
+  // Host header once it is known below. Until then the request has no site:
+  // the values here only decide what an error before that point does, and
+  // failTrust true means it lets the request through, as it always has.
+  const APIDomain = sites.apiDomain;
+  // If failTrust is false, visitors who fail to check in with CrowdHandler are sent to the waiting room.
+  // If true, they are trusted.
+  let failTrust = true;
+  let publicKey = null;
+  // Slug of the fallback waiting room for visitors who fail to check in with CrowdHandler.
+  let safetyNetSlug = null;
+  // whitelabel true redirects visitors to a waiting room on the site's own domain. See the setup guide.
+  let whitelabel = true;
+  // If CloudFront sits behind another proxy, the lowercase name of the header that carries the
+  // visitor's IP address (e.g. "cf-connecting-ip" for Cloudflare, "incap-client-ip" for Imperva).
+  // Only set when visitors cannot reach the distribution directly, as the header is otherwise spoofable.
+  let trustedClientIPHeader = null;
 
   // Waiting room endpoint. On your site domain when whitelabel is on.
   const waitingRoomEndpoint = (host) =>
@@ -50,6 +55,15 @@ module.exports.viewerRequest = async (event) => {
   delete requestHeaders["x-ch-request-time"];
 
   const host = requestHeaders.host[0].value;
+
+  // The site this request belongs to. A host with no entry (and no "*"
+  // fallback) is not ours to queue: pass it to the origin untouched.
+  const site = sites.resolve(host);
+  if (!site) {
+    console.log(`[CH] ${host}${request.uri} | no site configured for this host | action:pass`);
+    return request;
+  }
+  ({ publicKey, failTrust, whitelabel, safetyNetSlug, trustedClientIPHeader } = site);
 
   // Forward api endpoint and public key value as headers so our viewer response function has them at hand to use
   requestHeaders["x-ch-api-endpoint"] = [
