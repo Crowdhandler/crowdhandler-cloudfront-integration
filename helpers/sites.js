@@ -78,6 +78,14 @@ function normaliseHost(host) {
 
 const isSetting = (name) => Object.prototype.hasOwnProperty.call(SETTINGS, name);
 
+/** A configured host name (apiDomain, site hosts): lowercased, trailing dot removed; null if not a bare host name. */
+function normaliseHostName(value) {
+  if (typeof value !== "string") return null;
+  let h = value.trim().toLowerCase();
+  if (h.endsWith(".")) h = h.slice(0, -1);
+  return HOST_RE.test(h) ? h : null;
+}
+
 function checkSettings(obj, path) {
   for (const [name, value] of Object.entries(obj)) {
     // Own properties only: "hasOwnProperty" or "constructor" as a field name
@@ -102,9 +110,11 @@ function compile(config) {
   }
   const unknownHost = config.unknownHost === undefined ? DEFAULT_UNKNOWN_HOST : config.unknownHost;
   if (!UNKNOWN_HOST_POLICIES.includes(unknownHost)) fail("unknownHost", `must be ${UNKNOWN_HOST_POLICIES.map((p) => `"${p}"`).join(" or ")}`);
-  const apiDomain = config.apiDomain;
-  if (typeof apiDomain !== "string" || !(apiDomain === PLACEHOLDERS.apiDomain || HOST_RE.test(apiDomain))) {
-    fail("apiDomain", "must be a bare host name such as api.crowdhandler.com");
+  // A bare host name: case and a trailing dot are normalised away, but a
+  // scheme, path or port is refused (the functions dial it on 443 as is).
+  const apiDomain = config.apiDomain === PLACEHOLDERS.apiDomain ? config.apiDomain : normaliseHostName(config.apiDomain);
+  if (apiDomain === null) {
+    fail("apiDomain", "must be a bare host name such as api.crowdhandler.com (no scheme, path or port)");
   }
   const defaults = config.defaults === undefined ? {} : config.defaults;
   if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) fail("defaults", "must be an object");

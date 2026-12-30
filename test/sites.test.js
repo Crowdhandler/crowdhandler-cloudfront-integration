@@ -91,7 +91,12 @@ const base = (over) => Object.assign({ apiDomain: "api.crowdhandler.com", sites:
 rejects(null, /must be a JSON object/);
 rejects([], /must be a JSON object/);
 rejects(base({ apiDomain: "https://api.crowdhandler.com" }), /apiDomain must be a bare host name/);
+rejects(base({ apiDomain: "api.crowdhandler.com/v1" }), /apiDomain must be a bare host name/);
+rejects(base({ apiDomain: "api.crowdhandler.com:443" }), /apiDomain must be a bare host name/, "the functions dial 443 themselves");
 rejects(base({ apiDomain: undefined }), /apiDomain/);
+assert.strictEqual(compile(base({ apiDomain: "Api.CrowdHandler.COM." })).apiDomain, "api.crowdhandler.com", "case and a trailing dot are normalised, not refused");
+assert.strictEqual(compile(base({ apiDomain: "api-dev.crowdhandler.com" })).apiDomain, "api-dev.crowdhandler.com");
+assert.strictEqual(compile(base({ apiDomain: "10.0.0.5" })).apiDomain, "10.0.0.5", "an IP literal is a valid endpoint");
 rejects(base({ sites: [] }), /sites must be a non-empty array/);
 rejects(base({ sites: {} }), /sites must be a non-empty array/);
 rejects(base({ extra: 1 }), /extra is not a top-level field/);
