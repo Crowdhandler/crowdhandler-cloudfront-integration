@@ -1,5 +1,6 @@
 {
   "apiDomain": "CROWDHANDLER_API_DOMAIN",
+  "unknownHost": "block",
   "defaults": {
     "failTrust": true,
     "whitelabel": true,

@@ -263,6 +263,21 @@ export const http200Response = function (content) {
 };
 
 // Generic 302 Response
+// The answer for a request whose Host is in no site (sites.json unknownHost
+// "block"): a plain 403 that is never cached. Lowercase header keys, as for
+// every generated response.
+export const blockedHostResponse = function (host) {
+  return {
+    status: "403",
+    statusDescription: "Forbidden",
+    headers: {
+      "content-type": [{ key: "Content-Type", value: "text/plain; charset=utf-8" }],
+      "cache-control": [{ key: "Cache-Control", value: "no-store" }],
+    },
+    body: `No site is configured for ${host}.\n`,
+  };
+};
+
 export const redirect302Response = function (redirect_location, token) {
   let response;
 

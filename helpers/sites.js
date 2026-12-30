@@ -6,11 +6,14 @@
 // One set of edge functions can therefore serve any number of distributions:
 // each host maps to a CrowdHandler public key and its own settings, with
 // account-wide defaults filled in for anything a site does not override.
-// CloudFront only forwards a request whose Host matches one of the
-// distribution's aliases, so the Host is a safe routing key here.
+// CloudFront forwards a request only when its Host is one of the
+// distribution's aliases OR the distribution's own *.cloudfront.net name, so
+// an unlisted Host is either a misconfiguration or a visitor reaching the
+// distribution directly, around the alias. Neither may skip the queue.
 //
 //   {
 //     "apiDomain": "api.crowdhandler.com",
+//     "unknownHost": "block",
 //     "defaults": { "failTrust": true, "whitelabel": true, "safetyNetSlug": null, "trustedClientIPHeader": null },
 //     "sites": [
 //       { "hosts": ["tickets.example.com", "www.example.com"], "publicKey": "<64 hex>" },
@@ -19,9 +22,12 @@
 //   }
 //
 // A host may appear in one site only. A site whose hosts include "*" is the
-// fallback for any host not listed elsewhere; without one, a request for an
-// unknown host is passed to the origin untouched (and logged), so a typo in
-// the file never puts the waiting room in front of the wrong site.
+// fallback for any host not listed elsewhere. Without one, a request for an
+// unknown host is answered according to unknownHost: "block" (the default)
+// returns 403 and logs it, so a request for the bare cloudfront.net name or
+// for a host left out of the file by mistake can never bypass the waiting
+// room; "pass" sends it to the origin untouched and logs it, for operators
+// who knowingly serve unprotected hosts from the same distribution.
 //
 // The whole file is validated when the module loads. A malformed file fails
 // the build's tests and, if it somehow shipped, fails every invocation loudly
@@ -33,6 +39,8 @@ const HOST_RE = new RegExp(`^${HOST_LABEL}(?:\\.${HOST_LABEL})*$`);
 const SLUG_RE = /^[A-Za-z0-9_-]+$/;
 const HEADER_RE = /^[a-z0-9-]+$/;
 const WILDCARD = "*";
+const UNKNOWN_HOST_POLICIES = ["block", "pass"];
+const DEFAULT_UNKNOWN_HOST = "block";
 // The repository ships these placeholders; generateLaunch.js (and the quick
 // launch flow) replace them with the customer's values before packaging.
 const PLACEHOLDERS = { publicKey: "CROWDHANDLER_PUBLIC_KEY", apiDomain: "CROWDHANDLER_API_DOMAIN" };
@@ -80,14 +88,16 @@ function checkSettings(obj, path) {
 
 /**
  * Validate a parsed sites.json and return the lookup table:
- * { apiDomain, byHost: Map<host, site>, wildcard: site|null, sites: [site] }.
+ * { apiDomain, unknownHost, byHost: Map<host, site>, wildcard: site|null, sites: [site] }.
  * Each site is { hosts, publicKey, failTrust, whitelabel, safetyNetSlug, trustedClientIPHeader }.
  */
 function compile(config) {
   if (!config || typeof config !== "object" || Array.isArray(config)) fail("", "must be a JSON object");
   for (const key of Object.keys(config)) {
-    if (!["apiDomain", "defaults", "sites"].includes(key)) fail(key, "is not a top-level field (known: apiDomain, defaults, sites)");
+    if (!["apiDomain", "unknownHost", "defaults", "sites"].includes(key)) fail(key, "is not a top-level field (known: apiDomain, unknownHost, defaults, sites)");
   }
+  const unknownHost = config.unknownHost === undefined ? DEFAULT_UNKNOWN_HOST : config.unknownHost;
+  if (!UNKNOWN_HOST_POLICIES.includes(unknownHost)) fail("unknownHost", `must be ${UNKNOWN_HOST_POLICIES.map((p) => `"${p}"`).join(" or ")}`);
   const apiDomain = config.apiDomain;
   if (typeof apiDomain !== "string" || !(apiDomain === PLACEHOLDERS.apiDomain || HOST_RE.test(apiDomain))) {
     fail("apiDomain", "must be a bare host name such as api.crowdhandler.com");
@@ -128,7 +138,7 @@ function compile(config) {
     });
     return site;
   });
-  return { apiDomain, byHost, wildcard, sites };
+  return { apiDomain, unknownHost, byHost, wildcard, sites };
 }
 
 /** The site for a request's Host header, or null when none is configured for it. */
@@ -144,6 +154,7 @@ const table = compile(require("../sites.json"));
 
 module.exports = {
   apiDomain: table.apiDomain,
+  unknownHost: table.unknownHost,
   resolve: (host) => resolve(table, host),
   // For tests and tooling.
   compile,

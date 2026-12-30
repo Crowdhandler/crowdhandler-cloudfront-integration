@@ -501,12 +501,20 @@ test("multi-site: a site's own failTrust and safetyNetSlug apply, not another's"
   assert(location(b).startsWith("https://other.example.org/ch/other-safety?url="), location(b));
   assert(location(b).includes(`ch-public-key=${PK_OTHER}`));
 });
-test("multi-site: a host with no site and no wildcard passes to the origin untouched, no API call", async ({ multi }) => {
+test("multi-site: a host with no site and no wildcard is blocked by default (the bare cloudfront.net name cannot skip the queue), no API call", async ({ multi }) => {
   respond = () => assert.fail("no API call expected");
-  const res = await multi.viewerRequest(viewerRequestEvent({ querystring: "a=1&ch-id=tok0abc123", cookie: "crowdhandler=tok0abc123", headers: { host: h("unknown.example.net"), "x-ch-public-key": h("forged") } }));
+  const res = await multi.viewerRequest(viewerRequestEvent({ cookie: "crowdhandler=tok0abc123", headers: { host: h("d111111abcdef8.cloudfront.net"), "x-ch-public-key": h("forged") } }));
+  assert.strictEqual(res.status, "403");
+  assert.strictEqual(res.headers["cache-control"][0].value, "no-store");
+  assert(res.body.includes("d111111abcdef8.cloudfront.net"));
+  assertLowercaseKeys(res.headers);
+});
+test("multi-site with unknownHost pass: an unlisted host goes to the origin untouched, forged control headers still stripped, no API call", async ({ multiPass }) => {
+  respond = () => assert.fail("no API call expected");
+  const res = await multiPass.viewerRequest(viewerRequestEvent({ querystring: "a=1&ch-id=tok0abc123", cookie: "crowdhandler=tok0abc123", headers: { host: h("unknown.example.net"), "x-ch-public-key": h("forged") } }));
   assert.strictEqual(res.status, undefined);
   assert.strictEqual(res.querystring, "a=1&ch-id=tok0abc123", "nothing rewritten");
-  assert.deepStrictEqual(Object.keys(res.headers).filter((k) => k.startsWith("x-ch-")), [], "forged control headers still stripped");
+  assert.deepStrictEqual(Object.keys(res.headers).filter((k) => k.startsWith("x-ch-")), []);
 });
 test("single-site build: the wildcard catches any host", async ({ open }) => {
   respond = api({ status: 1, promoted: 1, token: "tok0abc123", responseID: "resp1" });
@@ -536,7 +544,8 @@ test("single-site build: the wildcard catches any host", async ({ open }) => {
       { hosts: ["Other.Example.ORG"], publicKey: PK_OTHER, failTrust: false, safetyNetSlug: "other-safety" },
     ],
   });
-  const fns = { open: await build("open", configure), closed: await build("closed", failClosed), custom: await build("custom", customised), multi: await build("multi", multi) };
+  const multiPass = Object.assign({}, multi, { unknownHost: "pass" });
+  const fns = { open: await build("open", configure), closed: await build("closed", failClosed), custom: await build("custom", customised), multi: await build("multi", multi), multiPass: await build("multiPass", multiPass) };
 
   // Keep the handlers' own logging out of the test output.
   const quiet = ["log", "error"].map((m) => [m, console[m]]);

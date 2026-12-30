@@ -57,11 +57,18 @@ module.exports.viewerRequest = async (event) => {
   const host = requestHeaders.host[0].value;
 
   // The site this request belongs to. A host with no entry (and no "*"
-  // fallback) is not ours to queue: pass it to the origin untouched.
+  // fallback) is either a misconfiguration or a visitor reaching the
+  // distribution by its cloudfront.net name, around the alias: blocked
+  // unless sites.json says unknownHost "pass". Never queued under another
+  // site's key, never silently let through.
   const site = sites.resolve(host);
   if (!site) {
-    console.log(`[CH] ${host}${request.uri} | no site configured for this host | action:pass`);
-    return request;
+    if (sites.unknownHost === "pass") {
+      console.log(`[CH] ${host}${request.uri} | no site configured for this host | action:pass`);
+      return request;
+    }
+    console.log(`[CH] ${host}${request.uri} | no site configured for this host | action:block`);
+    return http_helpers.blockedHostResponse(host);
   }
   ({ publicKey, failTrust, whitelabel, safetyNetSlug, trustedClientIPHeader } = site);
 

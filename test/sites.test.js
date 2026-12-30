@@ -18,6 +18,7 @@ const rejects = (config, pattern) =>
   const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "sites.json"), "utf8"));
   const t = compile(shipped);
   assert.strictEqual(t.apiDomain, "CROWDHANDLER_API_DOMAIN");
+  assert.strictEqual(t.unknownHost, "block");
   assert.deepStrictEqual(t.wildcard.hosts, ["*"]);
   assert.strictEqual(t.wildcard.publicKey, "CROWDHANDLER_PUBLIC_KEY");
   assert.deepStrictEqual(
@@ -82,6 +83,9 @@ rejects(base({ apiDomain: undefined }), /apiDomain/);
 rejects(base({ sites: [] }), /sites must be a non-empty array/);
 rejects(base({ sites: {} }), /sites must be a non-empty array/);
 rejects(base({ extra: 1 }), /extra is not a top-level field/);
+rejects(base({ unknownHost: "allow" }), /unknownHost must be "block" or "pass"/);
+assert.strictEqual(compile(base({})).unknownHost, "block", "blocking unknown hosts is the default");
+assert.strictEqual(compile(base({ unknownHost: "pass" })).unknownHost, "pass");
 rejects(base({ defaults: [] }), /defaults must be an object/);
 rejects(base({ defaults: { failtrust: true } }), /defaults\.failtrust is not a setting/);
 rejects(base({ defaults: { failTrust: "auto" } }), /defaults\.failTrust must be true or false/);
