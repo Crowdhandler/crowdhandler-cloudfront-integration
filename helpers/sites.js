@@ -76,7 +76,8 @@ function normaliseHost(host) {
   return h || null;
 }
 
-const isSetting = (name) => Object.prototype.hasOwnProperty.call(SETTINGS, name);
+const hasOwn = (obj, name) => Object.prototype.hasOwnProperty.call(obj, name);
+const isSetting = (name) => hasOwn(SETTINGS, name);
 
 /** A configured host name (apiDomain, site hosts): lowercased, trailing dot removed; null if not a bare host name. */
 function normaliseHostName(value) {
@@ -86,16 +87,32 @@ function normaliseHostName(value) {
   return HOST_RE.test(h) ? h : null;
 }
 
-function checkSettings(obj, path) {
-  for (const [name, value] of Object.entries(obj)) {
-    // Own properties only: "hasOwnProperty" or "constructor" as a field name
-    // must be refused like any other typo, not resolved on Object.prototype.
+/**
+ * Check every own key of `obj` other than those in `allowed` as a setting.
+ * Own keys via Object.keys, which lists a JSON "__proto__" key like any
+ * other; nothing here copies operator input with Object.assign or spread,
+ * as both would turn that key into a prototype assignment and lose it
+ * before it could be refused. "hasOwnProperty" or "constructor" as a field
+ * name is refused like any other typo, not resolved on Object.prototype.
+ */
+function checkSettings(obj, path, allowed = []) {
+  for (const name of Object.keys(obj)) {
+    if (allowed.includes(name)) continue;
     if (!isSetting(name)) {
       fail(`${path}.${name}`, `is not a setting (known: ${Object.keys(SETTINGS).join(", ")})`);
     }
-    const problem = SETTINGS[name](value);
+    const problem = SETTINGS[name](obj[name]);
     if (problem) fail(`${path}.${name}`, problem);
   }
+}
+
+/** A fresh settings object: each known setting from `overrides` when it has it, else from `base`. */
+function mergeSettings(base, overrides) {
+  const out = {};
+  for (const name of Object.keys(SETTINGS)) {
+    out[name] = hasOwn(overrides, name) ? overrides[name] : base[name];
+  }
+  return out;
 }
 
 /**
@@ -119,7 +136,7 @@ function compile(config) {
   const defaults = config.defaults === undefined ? {} : config.defaults;
   if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) fail("defaults", "must be an object");
   checkSettings(defaults, "defaults");
-  const base = Object.assign({}, BUILTIN_DEFAULTS, defaults);
+  const base = mergeSettings(BUILTIN_DEFAULTS, defaults);
 
   if (!Array.isArray(config.sites) || config.sites.length === 0) fail("sites", "must be a non-empty array");
   const byHost = new Map();
@@ -128,15 +145,14 @@ function compile(config) {
     const path = `sites[${i}]`;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(path, "must be an object");
     const { hosts, publicKey } = entry;
-    const overrides = Object.assign({}, entry);
-    delete overrides.hosts;
-    delete overrides.publicKey;
     if (!Array.isArray(hosts) || hosts.length === 0) fail(`${path}.hosts`, "must be a non-empty array of host names");
     if (typeof publicKey !== "string" || !(publicKey === PLACEHOLDERS.publicKey || PUBLIC_KEY_RE.test(publicKey))) {
       fail(`${path}.publicKey`, "must be the 64-character CrowdHandler public key");
     }
-    checkSettings(overrides, path);
-    const site = Object.assign({}, base, overrides, { hosts: [], publicKey });
+    checkSettings(entry, path, ["hosts", "publicKey"]);
+    const site = mergeSettings(base, entry);
+    site.hosts = [];
+    site.publicKey = publicKey;
     hosts.forEach((raw, j) => {
       if (typeof raw !== "string") fail(`${path}.hosts[${j}]`, "must be a string");
       const host = raw === WILDCARD ? WILDCARD : normaliseHost(raw);

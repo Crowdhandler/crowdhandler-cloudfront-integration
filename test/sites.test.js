@@ -119,6 +119,18 @@ rejects(base({ sites: [{ hosts: ["a.example.com", "A.EXAMPLE.COM"], publicKey: P
 rejects(base({ sites: [{ hosts: ["a.example.com"], publicKey: PK_A }, { hosts: ["a.example.com"], publicKey: PK_B }] }), /sites\[1\]\.hosts\[0\] "a.example.com" is already listed in another site/);
 rejects(base({ sites: [{ hosts: ["*"], publicKey: PK_A }, { hosts: ["*"], publicKey: PK_B }] }), /only one site may list "\*"/);
 rejects(base({ sites: [null] }), /sites\[0\] must be an object/);
+// A JSON "__proto__" key is an own property after JSON.parse; it must be refused
+// at every level, not swallowed as a prototype assignment by a copy.
+rejects(JSON.parse(`{"apiDomain":"api.crowdhandler.com","sites":[{"hosts":["a.example.com"],"publicKey":"${PK_A}","__proto__":{"failTrust":false}}]}`), /sites\[0\]\.__proto__ is not a setting/);
+rejects(JSON.parse(`{"apiDomain":"api.crowdhandler.com","defaults":{"__proto__":{"failTrust":false}},"sites":[{"hosts":["a.example.com"],"publicKey":"${PK_A}"}]}`), /defaults\.__proto__ is not a setting/);
+rejects(JSON.parse(`{"apiDomain":"api.crowdhandler.com","__proto__":{"unknownHost":"pass"},"sites":[{"hosts":["a.example.com"],"publicKey":"${PK_A}"}]}`), /__proto__ is not a top-level field/);
+{
+  // And a compiled site has its own copy of every setting, with no inherited surprises.
+  const t = compile(base({}));
+  const site = resolveIn(t, "a.example.com");
+  assert.strictEqual(Object.getPrototypeOf(site), Object.prototype);
+  assert.deepStrictEqual(Object.keys(site).sort(), ["failTrust", "hosts", "publicKey", "safetyNetSlug", "trustedClientIPHeader", "whitelabel"]);
+}
 ok("compile: every malformed shape is refused with the path to the problem");
 
 // The same key on two sites is fine (two distributions of one account); the
